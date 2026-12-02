@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+.env
+*.log
+
+models/
+checkpoints/
+adapters/
+outputs/
+
+.DS_Store
