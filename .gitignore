@@ -12,3 +12,6 @@ adapters/
 outputs/
 
 .DS_Store
+# local tooling
+*.egg-info/
+stand-out/

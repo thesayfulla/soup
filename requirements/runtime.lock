@@ -1,0 +1,47 @@
+# Pinned runtime dependencies for run.sh (generated from requirements/runtime.in with
+# 'uv pip compile --universal --python-version 3.11', then filtered by scripts/make_lock.sh).
+# Excluded on purpose -- provided by the Kaggle image and never reinstalled, so the
+# image's CUDA build of torch keeps its own libraries: torch, triton, nvidia-*, cuda-*,
+# numpy, typing-extensions, filelock, fsspec, jinja2, markupsafe, networkx, sympy, mpmath,
+# setuptools. jinja2 in particular must stay the image's: the harness renders the same
+# chat template with it.
+accelerate==1.16.0
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.4.2
+colorama==0.4.6 ; sys_platform == 'win32'
+fastapi==0.165.0
+h11==0.16.0
+hf-xet==1.8.0 ; platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'
+httpcore2==2.17.0 ; sys_platform != 'emscripten'
+httpx2==2.17.0
+httpx2-jsfetch==1.0 ; python_full_version >= '3.12' and sys_platform == 'emscripten'
+huggingface-hub==2.5.0
+idna==3.20
+kernels==0.19.1
+markdown-it-py==4.3.0
+mdurl==0.1.2
+opentelemetry-api==1.45.3
+packaging==26.4
+peft==0.22.0
+plotext==6.1.0
+psutil==7.2.2
+pydantic==2.14.4
+pydantic-core==2.50.5
+pygments==2.21.0
+pyyaml==6.0.4
+regex==2026.12.2
+rich==15.0.0
+safetensors==0.8.0
+shellingham==1.5.4
+soup-cli==0.78.0
+starlette==1.10.0
+tokenizers==0.23.3
+tomlkit==0.15.3
+tqdm==4.70.1
+transformers==5.25.1
+truststore==0.10.5 ; sys_platform != 'emscripten'
+typer==0.27.3
+typing-inspection==0.4.5
+uvicorn==0.55.0

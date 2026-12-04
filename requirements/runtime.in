@@ -1,0 +1,9 @@
+# Direct runtime dependencies. torch is intentionally absent: the service uses
+# the CUDA build that ships with the Kaggle image (never reinstalled).
+transformers==5.25.1
+peft==0.22.0
+safetensors==0.8.0
+fastapi==0.165.0
+uvicorn==0.55.0
+pydantic==2.14.4
+soup-cli==0.78.0

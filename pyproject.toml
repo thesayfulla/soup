@@ -1,5 +1,52 @@
 [project]
 name = "soup-backend"
 version = "0.1.0"
-requires-python = ">=3.14"
-dependencies = []
+description = "Multi-user multi-LoRA training service on a shared frozen Qwen3-0.6B"
+readme = "README.md"
+# soup-cli 0.78.0 (the reference formatter / loss mask) supports 3.11-3.13.
+requires-python = ">=3.11,<3.14"
+license = { text = "Apache-2.0" }
+# torch is deliberately not listed: on Kaggle we use the image's CUDA build of
+# torch and never reinstall it (see run.sh). Locally, install it via the `dev` extra.
+dependencies = [
+    "transformers==5.25.1",
+    "peft==0.22.0",
+    "safetensors==0.8.0",
+    "fastapi==0.165.0",
+    "uvicorn==0.55.0",
+    "pydantic==2.14.4",
+    "soup-cli==0.78.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "torch>=2.6",
+    "accelerate==1.16.0",
+    "httpx==0.29.0",
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "gpu: needs a CUDA GPU and the real Qwen3-0.6B weights (run on Kaggle)",
+    "tokenizer: needs the real Qwen3 tokenizer (downloaded once, ~11 MB)",
+    "slow: slower CPU tests (multi-step training comparisons)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003", "B008"]

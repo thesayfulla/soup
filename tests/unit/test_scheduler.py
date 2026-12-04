@@ -1,0 +1,127 @@
+from app.core.config import Settings
+from app.scheduler.policy import advisory_deadline, priority_key
+from app.scheduler.priority_queue import PriorityQueue
+from app.scheduler.scheduler import Scheduler
+from app.training.dataset import TrainJobSpec
+from app.training.formatting import TokenizedExample
+
+
+def _spec(job_id, tier="batch", arrival=0.0, n=8, length=100, bs=4, deadline=None):
+    ex = TokenizedExample(tuple(range(length)), (length - 2,), (1,))
+    return TrainJobSpec(
+        job_id=job_id,
+        tier=tier,
+        arrival=arrival,
+        deadline=deadline if deadline is not None else arrival + (60 if tier == "fast" else 360),
+        rank=8,
+        alpha=16,
+        targets=("q_proj",),
+        lr=1e-4,
+        epochs=1,
+        batch_size=bs,
+        seed=0,
+        examples=[ex] * n,
+    )
+
+
+def test_priority_queue_stable_order():
+    q: PriorityQueue[str] = PriorityQueue()
+    q.push((1, 5.0), "b1")
+    q.push((0, 9.0), "f")
+    q.push((1, 5.0), "b2")
+    q.push((1, 1.0), "b0")
+    assert list(q) == ["f", "b0", "b1", "b2"]
+    assert [q.pop() for _ in range(4)] == ["f", "b0", "b1", "b2"]
+
+
+def test_policy_fast_first_then_edf_then_srpt():
+    keys = {
+        "batch_early": priority_key("batch", 100.0, 10_000, 0.0),
+        "batch_late_small": priority_key("batch", 200.0, 10, 0.0),
+        "fast_late": priority_key("fast", 500.0, 10_000, 0.0),
+        "batch_early_small": priority_key("batch", 100.0, 500, 0.0),
+    }
+    order = sorted(keys, key=keys.get)
+    assert order == ["fast_late", "batch_early_small", "batch_early", "batch_late_small"]
+
+
+def test_advisory_deadlines():
+    kw = dict(baseline_tokens_per_s=1000.0, batch_window_s=360.0, fast_min_deadline_s=60.0)
+    assert advisory_deadline("batch", 10.0, 999_999, **kw) == 370.0
+    assert advisory_deadline("fast", 10.0, 5_000, **kw) == 70.0  # 3*5s < 60s
+    assert advisory_deadline("fast", 10.0, 50_000, **kw) == 160.0  # 3*50s
+
+
+class _Recorder:
+    def __init__(self):
+        self.sent: list[tuple[int, str]] = []
+
+    def __call__(self, dev, spec):
+        self.sent.append((dev, spec.job_id))
+
+
+def _scheduler(n_dev=2, round_tokens=1000, **settings):
+    rec = _Recorder()
+    s = Settings(round_tokens=round_tokens, dispatch_load_factor=1.0, **settings)
+    return Scheduler(s, n_dev, rec, adapter_bytes=lambda spec: 1 << 20), rec
+
+
+def test_fast_jobs_dispatch_immediately_and_balance():
+    sched, rec = _scheduler()
+    sched.submit(_spec("f1", "fast"))
+    sched.submit(_spec("f2", "fast"))
+    assert [d for d, _ in rec.sent] == [0, 1]
+
+
+def test_batch_dispatch_is_load_gated_and_released_on_finish():
+    sched, rec = _scheduler()
+    # each job: 8 examples x 100 tok, bs 4 -> 400 tok/step; target 1000 -> 3 jobs per device
+    for i in range(10):
+        sched.submit(_spec(f"b{i}"))
+    per_dev = [sum(1 for d, _ in rec.sent if d == k) for k in (0, 1)]
+    assert per_dev == [3, 3]
+    assert sched.snapshot()["pending_batch"] == 4
+    first_dev, first_job = rec.sent[0]
+    sched.on_finished(first_job)
+    assert len(rec.sent) == 7 and rec.sent[-1][0] == first_dev
+
+
+def test_batch_edf_and_shortest_first_on_ties():
+    # target 300 tok/step: one job (400 tok/step) saturates the device
+    sched, rec = _scheduler(n_dev=1, round_tokens=300)
+    sched.submit(_spec("big", n=64))  # device empty: always accepted
+    sched.submit(_spec("late", arrival=50.0))
+    sched.submit(_spec("long", n=32))
+    sched.submit(_spec("short", n=4))
+    sched.on_finished("big")
+    sched.on_finished(rec.sent[-1][1])
+    sched.on_finished(rec.sent[-1][1])
+    assert [j for _, j in rec.sent] == ["big", "short", "long", "late"]
+
+
+def test_fast_bypasses_load_gate():
+    sched, rec = _scheduler(n_dev=1)
+    for i in range(5):
+        sched.submit(_spec(f"b{i}"))
+    n = len(rec.sent)
+    sched.submit(_spec("fast", "fast"))
+    assert rec.sent[-1] == (0, "fast") and len(rec.sent) == n + 1
+
+
+def test_memory_budget_limits_dispatch():
+    rec = _Recorder()
+    s = Settings(round_tokens=10**9, adapter_memory_gb=3 / 1024)  # 3 MiB
+    sched = Scheduler(s, 1, rec, adapter_bytes=lambda spec: 1 << 20)
+    for i in range(6):
+        sched.submit(_spec(f"b{i}"))
+    assert len(rec.sent) == 3
+
+
+def test_dead_device_requeues_jobs():
+    sched, rec = _scheduler()
+    sched.submit(_spec("a"))
+    sched.submit(_spec("b"))
+    dev_of_a = dict((j, d) for d, j in rec.sent)["a"]
+    lost = sched.on_device_lost(dev_of_a)
+    assert lost == ["a"]
+    assert rec.sent[-1] == (1 - dev_of_a, "a")
