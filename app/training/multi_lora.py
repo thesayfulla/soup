@@ -8,9 +8,10 @@ the adapters ``(A_j, B_j, s_j)`` of the jobs in the batch, the layer computes::
     out[rows_j] = y[rows_j] + s_j * (x[rows_j] @ A_j^T) @ B_j^T     for each job j
 
 Rows of jobs whose adapter does not target this module get ``y`` unchanged.
-This mirrors PEFT's LoRA forward (``result + lora_B(lora_A(x)) * scaling`` with
-the LoRA branch in the adapter dtype, fp32 by default, then cast back to the
-base dtype).
+This mirrors PEFT's LoRA forward (``result + lora_B(lora_A(x)) * scaling``).
+Under the baseline's fp16 autocast those LoRA matmuls run in fp16 with fp32
+adapter weights, which is what the GPU default (``lora_compute_dtype=auto`` ->
+float16) does; fp32 compute is the CPU/test default.
 
 Gradients (custom backward, ``g = dL/d out``)::
 
@@ -81,6 +82,18 @@ class MultiLoRALinear(nn.Module):
 
 
 class _MultiLoRAFunction(torch.autograd.Function):
+    """LoRA branch added in place to the base output ``y``.
+
+    ``y`` is the fresh output of the frozen base linear and nothing else uses it
+    (a linear's backward needs its input and weight, not its output), so the
+    branch is accumulated into it in place (``mark_dirty``) instead of building a
+    new tensor. With ``cdtype == y.dtype`` (fp16 on GPU, like the baseline's
+    autocast LoRA matmuls) no activation-sized tensor is ever converted: per
+    segment the forward is two GEMMs and the backward four small ones; only the
+    rank-sized adapter matrices are cast. Other dtypes (fp32 on CPU / tests)
+    take the same path with explicit casts.
+    """
+
     @staticmethod
     def forward(  # type: ignore[override]
         ctx,
@@ -92,32 +105,28 @@ class _MultiLoRAFunction(torch.autograd.Function):
         cdtype: torch.dtype,
     ) -> torch.Tensor:
         in_f, out_f = x.shape[-1], y.shape[-1]
-        pieces: list[torch.Tensor] = []
+        same = cdtype == y.dtype
         xas: list[torch.Tensor] = []
-        cursor = 0
         for seg in plan:
-            if seg.start > cursor:
-                pieces.append(y[cursor : seg.start])
             ad = seg.adapter
             a = ad.A[name].to(cdtype)
             b = ad.B[name].to(cdtype)
             xs = x[seg.start : seg.end].reshape(-1, in_f).to(cdtype)
-            ys = y[seg.start : seg.end].reshape(-1, out_f).to(cdtype)
             xa = xs @ a.t()
-            out = torch.addmm(ys, xa, b.t(), alpha=ad.scaling)
-            pieces.append(out.to(y.dtype).view(seg.end - seg.start, *y.shape[1:]))
+            ys = y[seg.start : seg.end].view(-1, out_f)  # rows are contiguous: a true view
+            if same:
+                ys.addmm_(xa, b.t(), alpha=ad.scaling)
+            else:
+                ys.copy_(torch.addmm(ys.to(cdtype), xa, b.t(), alpha=ad.scaling))
             xas.append(xa)
-            cursor = seg.end
-        if cursor < y.shape[0]:
-            pieces.append(y[cursor:])
-        result = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=0)
 
+        ctx.mark_dirty(y)
         ctx.save_for_backward(x)
         ctx.xas = xas
         ctx.plan = plan
         ctx.name = name
         ctx.cdtype = cdtype
-        return result
+        return y
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
@@ -125,6 +134,7 @@ class _MultiLoRAFunction(torch.autograd.Function):
         name: str = ctx.name
         cdtype: torch.dtype = ctx.cdtype
         in_f, out_f = x.shape[-1], grad_out.shape[-1]
+        same = cdtype == x.dtype
         need_x = ctx.needs_input_grad[0]
         grad_x = torch.zeros_like(x) if need_x else None
 
@@ -143,8 +153,11 @@ class _MultiLoRAFunction(torch.autograd.Function):
                 ad.grad_B[name].add_((g.t() @ xa).float(), alpha=s)
                 ad.grad_A[name].add_((gxa.t() @ xs).float(), alpha=s)
             if grad_x is not None:
-                gx = (gxa @ a).mul_(s)
-                grad_x[seg.start : seg.end] = gx.view(seg.end - seg.start, *x.shape[1:]).to(x.dtype)
+                gxs = grad_x[seg.start : seg.end].view(-1, in_f)  # zero rows of a true view
+                if same:
+                    gxs.addmm_(gxa, a, alpha=s)
+                else:
+                    gxs.copy_((gxa @ a).mul_(s))
 
         ctx.xas = None
         ctx.plan = None

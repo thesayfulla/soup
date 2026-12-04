@@ -102,7 +102,7 @@ official harness is the source of truth.
 | `CUDA out of memory` in `sdpa_attention_forward` during warm-up | transformers' `enable_gqa` SDPA path takes the O(L²) math kernel on T4 (sm75). Fixed by `app/training/attention.py` (KV heads repeated → memory-efficient kernel); the worker logs `memory-efficient SDPA kernel usable: True` |
 | `dependency check` fails | the image changed; regenerate `requirements/runtime.lock` with `scripts/make_lock.sh` |
 | `oom_events` > 0 | lower `SOUP_MICRO_BATCH_TOKENS` / `SOUP_ADAPTER_MEMORY_GB` (env vars are read by `app.main`) |
-| quality preview: positive mean Δ | compare `--init-loss-scale 1024` vs the default 65536 and `--lora-dtype float16` vs `float32` |
+| quality preview: positive mean Δ | compare `--init-loss-scale 1024` vs the default 65536 and `--lora-dtype float32` vs the GPU default float16 (`SOUP_LORA_COMPUTE_DTYPE=float32` for the service) |
 | many `overflow_redos` (each redo recomputes one step) | lower `SOUP_INIT_LOSS_SCALE` (e.g. 16384) if the quality preview still passes |
 | one GPU idle | check `scheduler.devices` in `/v1/stats`; raise `SOUP_DISPATCH_LOAD_FACTOR` |
 | `overflow_redos` large | fp16 overflow; lower `SOUP_INIT_LOSS_SCALE` |

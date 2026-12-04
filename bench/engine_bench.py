@@ -102,7 +102,7 @@ def main() -> None:
     p.add_argument("--examples", type=int, default=112)
     p.add_argument("--round-tokens", type=int, nargs="+", default=[8192])
     p.add_argument("--micro-batch-tokens", type=int, nargs="+", default=[4096])
-    p.add_argument("--lora-dtype", nargs="+", default=["float32"])
+    p.add_argument("--lora-dtype", nargs="+", default=["float16", "float32"])
     p.add_argument("--rank", type=int, default=16)
     p.add_argument("--batch-size", type=int, default=8)
     p.add_argument("--max-len", type=int, default=512)

@@ -72,7 +72,7 @@ def main() -> None:  # noqa: C901
     p.add_argument("--init-loss-scale", type=float, default=None)
     p.add_argument("--round-tokens", type=int, default=None)
     p.add_argument("--micro-batch-tokens", type=int, default=None)
-    p.add_argument("--lora-dtype", default=None, choices=["float32", "float16"])
+    p.add_argument("--lora-dtype", default=None, choices=["auto", "float32", "float16"])
     args = p.parse_args()
 
     kit = str(Path(args.kit).resolve())

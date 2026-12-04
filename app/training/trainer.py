@@ -42,6 +42,13 @@ from app.training.multi_lora import BatchContext, ContextHolder, Segment
 
 log = logging.getLogger(__name__)
 
+def lora_compute_dtype(name: str, device: torch.device) -> torch.dtype:
+    """``auto``: fp16 on CUDA (like the baseline's autocast LoRA matmuls), else fp32."""
+    if name == "auto":
+        return torch.float16 if torch.device(device).type == "cuda" else torch.float32
+    return {"float16": torch.float16, "float32": torch.float32}[name]
+
+
 MAX_OVERFLOW_RETRIES = 12
 MIN_LOSS_SCALE = 2.0**-8
 
@@ -155,9 +162,7 @@ class MultiLoRATrainer:
         self.pad_token_id = pad_token_id
         self.micro_batch_tokens = settings.micro_batch_tokens
         self.lm_weight = model.get_output_embeddings().weight
-        self.compute_dtype = (
-            torch.float32 if settings.lora_compute_dtype == "float32" else torch.float16
-        )
+        self.compute_dtype = lora_compute_dtype(settings.lora_compute_dtype, device)
         self.stats = EngineStats()
         self._pin = device.type == "cuda"
 
@@ -224,20 +229,37 @@ class MultiLoRATrainer:
         self.stats.busy_s += time.perf_counter() - t0
 
     def _micro_batches(self, rows: list[RowWork]) -> list[list[RowWork]]:
+        """Split a round's rows into micro-batches of <= ``micro_batch_tokens`` padded tokens.
+
+        Rows are sorted by length (descending) and cut into contiguous groups that
+        minimise ``sum(padded tokens) + micro_batch_overhead_tokens * groups`` (exact
+        DP, O(rows x group size)). A greedy fill lets one long row set the padded
+        length of many short ones (~35% padding measured on the harness); one more
+        micro-batch only costs its fixed launch overhead.
+        """
         ordered = sorted(rows, key=lambda r: r.example.length, reverse=True)
+        n = len(ordered)
+        if n == 0:
+            return []
+        lens = [r.example.length for r in ordered]
+        cap = self.micro_batch_tokens
+        c0 = self.settings.micro_batch_overhead_tokens
+        best = [0.0] + [math.inf] * n
+        cut = [0] * (n + 1)
+        for i in range(1, n + 1):  # best split of ordered[:i]; last group is ordered[j:i]
+            for j in range(i - 1, -1, -1):
+                size = (i - j) * lens[j]  # padded to its longest (first) row
+                if size > cap and i - j > 1:
+                    break  # j further left: more rows and a longer pad, only bigger
+                cost = best[j] + c0 + size
+                if cost < best[i]:
+                    best[i], cut[i] = cost, j
         batches: list[list[RowWork]] = []
-        current: list[RowWork] = []
-        cur_len = 0
-        for row in ordered:
-            n = row.example.length
-            if current and (len(current) + 1) * cur_len > self.micro_batch_tokens:
-                batches.append(current)
-                current = []
-            if not current:
-                cur_len = n  # rows are sorted descending: first row sets the padded length
-            current.append(row)
-        if current:
-            batches.append(current)
+        i = n
+        while i > 0:
+            batches.append(ordered[cut[i] : i])
+            i = cut[i]
+        batches.reverse()
         return batches
 
     def _run_micro_batch(self, rows: list[RowWork]) -> None:
