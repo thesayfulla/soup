@@ -15,3 +15,5 @@ outputs/
 # local tooling
 *.egg-info/
 stand-out/
+# organisers' harness kit (Kaggle dataset; attached as notebook input, never committed)
+soup-backend-multi-lora/

@@ -63,7 +63,8 @@ class _Recorder:
 def _scheduler(n_dev=2, round_tokens=1000, **settings):
     rec = _Recorder()
     s = Settings(round_tokens=round_tokens, dispatch_load_factor=1.0, **settings)
-    return Scheduler(s, n_dev, rec, adapter_bytes=lambda spec: 1 << 20), rec
+    # Fixed clock: spec deadlines are small numbers, nothing is late at t=0.
+    return Scheduler(s, n_dev, rec, adapter_bytes=lambda spec: 1 << 20, clock=lambda: 0.0), rec
 
 
 def test_fast_jobs_dispatch_immediately_and_balance():
@@ -125,3 +126,40 @@ def test_dead_device_requeues_jobs():
     lost = sched.on_device_lost(dev_of_a)
     assert lost == ["a"]
     assert rec.sent[-1] == (1 - dev_of_a, "a")
+
+
+def test_policy_demotes_late_batch_jobs_only():
+    now = 1000.0
+    late_batch = priority_key("batch", 500.0, 10, 0.0, now)  # window passed
+    ontime_batch = priority_key("batch", 1300.0, 10_000, 900.0, now)
+    late_fast = priority_key("fast", 500.0, 10_000, 0.0, now)  # fast: never demoted
+    assert late_fast < ontime_batch < late_batch
+    # without a clock the order is plain EDF
+    assert priority_key("batch", 500.0, 10, 0.0) < priority_key("batch", 1300.0, 10, 900.0)
+
+
+def test_late_jobs_do_not_block_dispatch_of_on_time_jobs():
+    clock = {"t": 0.0}
+    rec = _Recorder()
+    s = Settings(round_tokens=1000, dispatch_load_factor=1.0)
+    sched = Scheduler(s, 1, rec, adapter_bytes=lambda spec: 1 << 20, clock=lambda: clock["t"])
+    for i in range(3):  # 400 tok/step each -> 3 saturate the device (target 1000)
+        sched.submit(_spec(f"old{i}", arrival=0.0))
+    sched.submit(_spec("new", arrival=300.0))
+    assert [j for _, j in rec.sent] == ["old0", "old1", "old2"]
+    clock["t"] = 400.0  # old jobs' windows (360 s) have passed
+    sched.on_progress("old0", 1)
+    assert rec.sent[-1] == (0, "new")
+
+
+def test_on_time_batch_job_dispatched_before_late_one():
+    clock = {"t": 0.0}
+    rec = _Recorder()
+    s = Settings(round_tokens=300, dispatch_load_factor=1.0)
+    sched = Scheduler(s, 1, rec, adapter_bytes=lambda spec: 1 << 20, clock=lambda: clock["t"])
+    sched.submit(_spec("running", n=64, arrival=390.0))  # device empty: accepted
+    sched.submit(_spec("late", arrival=0.0))  # window ends at 360
+    sched.submit(_spec("ontime", arrival=380.0))
+    clock["t"] = 400.0
+    sched.on_finished("running")
+    assert rec.sent[1][1] == "ontime"

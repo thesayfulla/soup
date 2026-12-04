@@ -11,6 +11,10 @@ balanced without migrating training state:
   jobs) is below ``round_tokens * dispatch_load_factor``, i.e. just enough
   concurrent jobs to fill a shared round, plus memory and count limits. As soon
   as a device frees capacity, the next batch job goes to the least-loaded device.
+* A batch job past its window (see ``policy.is_late``) no longer counts towards
+  a device's load, so it never blocks the dispatch of a job that can still be
+  on time; the queue itself is ordered at dispatch time, not at submit time,
+  so lateness is seen as it happens.
 
 The scheduler only tracks loads; it never touches training state.
 """
@@ -19,11 +23,12 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from app.core.config import Settings
-from app.scheduler.policy import priority_key
+from app.scheduler.policy import is_late, priority_key
 from app.scheduler.priority_queue import PriorityQueue
 from app.training.dataset import TrainJobSpec
 
@@ -52,6 +57,14 @@ class _Device:
     def step_load(self) -> float:
         return sum(a.spec.tokens_per_step for a in self.jobs.values())
 
+    def live_step_load(self, now: float) -> float:
+        """Per-step tokens of the jobs that can still finish on time."""
+        return sum(
+            a.spec.tokens_per_step
+            for a in self.jobs.values()
+            if not is_late(a.spec.tier, a.spec.deadline, now)
+        )
+
     @property
     def remaining(self) -> float:
         return sum(a.remaining_tokens for a in self.jobs.values())
@@ -72,25 +85,34 @@ class Scheduler:
         n_devices: int,
         send: Callable[[int, TrainJobSpec], None],
         adapter_bytes: Callable[[TrainJobSpec], int],
+        clock: Callable[[], float] = time.time,
     ) -> None:
         if n_devices <= 0:
             raise ValueError("need at least one device")
         self.settings = settings
         self._send = send
         self._adapter_bytes = adapter_bytes
+        self._clock = clock
         self._devices = [_Device(i) for i in range(n_devices)]
         self._fast: PriorityQueue[TrainJobSpec] = PriorityQueue()
-        self._batch: PriorityQueue[TrainJobSpec] = PriorityQueue()
+        # Few dozen entries at most: ordered at dispatch time (lateness changes).
+        self._batch: list[TrainJobSpec] = []
         self._where: dict[str, int] = {}
         self._lock = threading.RLock()
         self.dispatched = 0
 
     # ------------------------------------------------------------------ events
     def submit(self, spec: TrainJobSpec) -> None:
-        key = priority_key(spec.tier, spec.deadline, spec.total_tokens, spec.arrival)
         with self._lock:
-            (self._fast if spec.tier == "fast" else self._batch).push(key, spec)
+            self._enqueue(spec)
             self._dispatch()
+
+    def _enqueue(self, spec: TrainJobSpec) -> None:
+        if spec.tier == "fast":
+            key = priority_key(spec.tier, spec.deadline, spec.total_tokens, spec.arrival)
+            self._fast.push(key, spec)
+        else:
+            self._batch.append(spec)
 
     def on_progress(self, job_id: str, done_steps: int) -> None:
         with self._lock:
@@ -100,6 +122,8 @@ class Scheduler:
             assigned = self._devices[dev].jobs.get(job_id)
             if assigned is not None:
                 assigned.done_steps = done_steps
+            if self._batch:  # a job may have turned late and freed load capacity
+                self._dispatch()
 
     def on_finished(self, job_id: str) -> None:
         """Job done or failed: release its capacity and dispatch more work."""
@@ -118,10 +142,7 @@ class Scheduler:
             device.jobs.clear()
             for a in lost:
                 self._where.pop(a.spec.job_id, None)
-                key = priority_key(
-                    a.spec.tier, a.spec.deadline, a.spec.total_tokens, a.spec.arrival
-                )
-                (self._fast if a.spec.tier == "fast" else self._batch).push(key, a.spec)
+                self._enqueue(a.spec)
             if any(d.alive for d in self._devices):
                 self._dispatch()
             return [a.spec.job_id for a in lost]
@@ -138,16 +159,19 @@ class Scheduler:
 
         target = self.settings.round_tokens * self.settings.dispatch_load_factor
         budget = int(self.settings.adapter_memory_gb * (1 << 30))
-        while len(self._batch):
-            spec = self._batch.peek()
-            assert spec is not None
+        now = self._clock()
+        while self._batch:
+            spec = min(
+                self._batch,
+                key=lambda s: priority_key(s.tier, s.deadline, s.total_tokens, s.arrival, now),
+            )
             need = self._adapter_bytes(spec)
             candidates = [
                 d
                 for d in alive
                 if not d.jobs
                 or (
-                    d.step_load < target
+                    d.live_step_load(now) < target
                     and len(d.jobs) < self.settings.max_jobs_per_worker
                     and d.adapter_bytes + need <= budget
                 )
@@ -155,7 +179,8 @@ class Scheduler:
             if not candidates:
                 break
             device = min(candidates, key=lambda d: (d.remaining, d.index))
-            self._assign(device, self._batch.pop())
+            self._batch.remove(spec)
+            self._assign(device, spec)
 
     def _assign(self, device: _Device, spec: TrainJobSpec) -> None:
         device.jobs[spec.job_id] = _Assigned(spec, self._adapter_bytes(spec))

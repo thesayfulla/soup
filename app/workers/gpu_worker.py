@@ -6,7 +6,8 @@ jobs from the global scheduler and reports progress as events.
 
 Round loop:
 
-1. Order unfinished jobs by ``policy.priority_key`` (fast first, then EDF).
+1. Order unfinished jobs by ``policy.priority_key`` (fast first, then EDF;
+   batch jobs already past their window only get the round's leftover budget).
 2. Fill a round of at most ``round_tokens`` real tokens with rows of each job's
    current optimizer step, in priority order. Jobs that do not fit are paused at
    their step boundary with gradients/optimizer state intact (= preemption).
@@ -67,6 +68,7 @@ class GPUWorker:
         self.adapter_budget = int(settings.adapter_memory_gb * (1 << 30))
         self.trainer: MultiLoRATrainer | None = None
         self._stop = False
+        self._now: float | None = None  # clock of the current round (job lateness)
         self._last_stats = 0.0
         self._started = time.time()
         self.jobs_done = 0
@@ -192,7 +194,7 @@ class GPUWorker:
     # ------------------------------------------------------------------ rounds
     def _job_key(self, job: JobRuntime) -> tuple:
         s = job.spec
-        return priority_key(s.tier, s.deadline, job.remaining_tokens(), s.arrival)
+        return priority_key(s.tier, s.deadline, job.remaining_tokens(), s.arrival, self._now)
 
     def _job_bytes(self, job: JobRuntime) -> int:
         assert self.trainer is not None
@@ -201,6 +203,7 @@ class GPUWorker:
     def _round(self) -> None:
         trainer = self.trainer
         assert trainer is not None
+        self._now = time.time()
         ordered = sorted(self.jobs.values(), key=self._job_key)
         fast_first = bool(ordered) and ordered[0].spec.tier == "fast"
         budget = self.settings.fast_round_tokens if fast_first else self.settings.round_tokens

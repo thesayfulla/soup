@@ -87,8 +87,12 @@ def train_reference(base, tokenizer, body: dict, *, init_state: dict | None = No
 
 
 @torch.no_grad()
-def validation_loss(model, tokenizer, examples: list[dict], max_len: int = 1024) -> float:
-    """Mean loss per answer token over the examples (harness-style, brief 4.5)."""
+def validation_loss(model, tokenizer, examples: list[dict], *, max_len: int) -> float:
+    """Mean loss per answer token over the examples (harness-style, brief 4.5).
+
+    ``max_len`` must be the job's ``train.max_len``: the harness truncates the
+    validation examples exactly like the training ones (``soup_ref.eval_worker``).
+    """
     dev = next(model.parameters()).device
     total, count = 0.0, 0
     for row in build_rows(tokenizer, examples, max_len):

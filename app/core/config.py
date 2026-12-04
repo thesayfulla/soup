@@ -55,8 +55,12 @@ class Settings:
     micro_batch_tokens: int = 4096
     # Tokens per chunk of the fused lm_head + cross-entropy (bounds logits memory).
     loss_chunk_tokens: int = 1024
-    # Initial per-adapter loss scale for fp16 backward (dynamic, halves on overflow).
-    init_loss_scale: float = 1024.0
+    # Initial per-adapter loss scale for fp16 backward (dynamic, halves on overflow,
+    # the step is then recomputed -- never skipped). 2**16 is the init_scale of the
+    # torch GradScaler that the baseline (HF Trainer, fp16 AMP) starts from: a lower
+    # scale makes the gradients through the fp16 base 64x smaller than the
+    # baseline's and loses precision to fp16 underflow; too high only costs a redo.
+    init_loss_scale: float = 65536.0
     # Compute dtype of the LoRA branch. fp32 mirrors PEFT with fp32 adapter weights.
     lora_compute_dtype: str = "float32"
 

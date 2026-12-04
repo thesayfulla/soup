@@ -5,6 +5,10 @@ process) and the per-device round planner (worker process).
 * Within a tier: earliest deadline first; ties (e.g. a burst of batch jobs all
   arriving together) go to the job with the least remaining work, which
   maximises the number of jobs finished inside a shared window.
+* A batch job whose window has already passed no longer counts towards the
+  score, so it drops behind every batch job that can still make its window
+  (otherwise EDF hands the GPU to the most hopeless job first and the misses
+  cascade). It still trains on spare capacity and is always delivered.
 """
 
 from __future__ import annotations
@@ -35,8 +39,23 @@ def advisory_deadline(
     return arrival + batch_window_s
 
 
+def is_late(tier: str, deadline: float, now: float | None) -> bool:
+    """A batch job past its window (fast jobs are never demoted)."""
+    return tier != "fast" and now is not None and now > deadline
+
+
 def priority_key(
-    tier: str, deadline: float, remaining_tokens: int, arrival: float
-) -> tuple[int, float, int, float]:
-    """Smaller sorts first."""
-    return (TIER_RANK.get(tier, 1), round(deadline, 3), remaining_tokens, arrival)
+    tier: str,
+    deadline: float,
+    remaining_tokens: float,
+    arrival: float,
+    now: float | None = None,
+) -> tuple[int, int, float, float, float]:
+    """Smaller sorts first. ``now=None`` ignores lateness (static ordering)."""
+    return (
+        TIER_RANK.get(tier, 1),
+        int(is_late(tier, deadline, now)),
+        round(deadline, 3),
+        remaining_tokens,
+        arrival,
+    )

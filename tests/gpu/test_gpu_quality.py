@@ -94,7 +94,9 @@ def _val_loss_of_export(env, adapter, body, tmp_path, name) -> float:
         tar.extractall(out, filter="data")
     peft_model = load_adapter(env["plain"], out)
     try:
-        return validation_loss(peft_model, env["tok"], body["_val"])
+        return validation_loss(
+            peft_model, env["tok"], body["_val"], max_len=body["train"]["max_len"]
+        )
     finally:
         peft_model.unload()
 
@@ -116,10 +118,11 @@ def test_quality_vs_baseline_style_reference(env, tmp_path):
         body["_val"] = val
         mine = _val_loss_of_export(env, job.adapter, body, tmp_path, job.job_id)
         ref_model, _, _ = train_reference(env["plain"], env["tok"], body)
-        ref = validation_loss(ref_model, env["tok"], val)
+        max_len = body["train"]["max_len"]
+        ref = validation_loss(ref_model, env["tok"], val, max_len=max_len)
         ref_model.unload()
         with torch.no_grad():
-            base = validation_loss(env["plain"], env["tok"], val)
+            base = validation_loss(env["plain"], env["tok"], val, max_len=max_len)
         shifts.append(mine - ref)
         print(
             f"{job.job_id}: base {base:.4f} ref {ref:.4f} ours {mine:.4f} shift {mine - ref:+.4f}"

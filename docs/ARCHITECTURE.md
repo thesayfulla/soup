@@ -71,5 +71,10 @@ Nothing is swallowed silently: every path logs and is visible in `/v1/stats`.
   concatenated-adapter formulation (`X·[A_1;…;A_K]ᵀ` masked per row block, then
   `·[B_1;…;B_K]`), mathematically identical and with a constant number of launches.
 * **No migration** of a paused job between GPUs; balance relies on late binding.
-* **Harness kit not available locally.** The startup contract was taken from the
-  brief and the notebook template; verify against `run_stand.sh` on Kaggle.
+* **Harness kit** (organisers' Kaggle dataset, kept out of git) was checked
+  statically against the service: start/stop contract (`setsid bash run.sh`, ready on
+  `GET /v1/stats`, process-group SIGTERM), API checks (fields, 409/404/400), tar with
+  exactly two regular files, Soup formatting with the job's `max_len`, optimizer per
+  `soup train` defaults (AdamW wd 0.01, clip 1.0, constant lr, fp16 AMP). The quality
+  gate is previewed on Kaggle with `bench/harness_quality.py`, which runs the kit's own
+  job generator and evaluation.

@@ -13,6 +13,7 @@ Flow of a job::
 
 from __future__ import annotations
 
+import itertools
 import logging
 import queue
 import statistics
@@ -23,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import Settings
-from app.scheduler.policy import advisory_deadline
+from app.scheduler.policy import TIER_RANK, advisory_deadline
 from app.scheduler.scheduler import Scheduler
 from app.schemas.job import JobRequest
 from app.services.job_manager import JobManager, JobRecord, JobStatus, total_steps_for
@@ -71,7 +72,12 @@ class JobService:
             send=self.pool.send,
             adapter_bytes=lambda s: adapter_bytes(self.geoms, s.rank, s.targets),
         )
-        self._tok_q: queue.Queue[_Pending | None] = queue.Queue()
+        # (tier rank, arrival seq, item): a fast job is tokenised before queued
+        # batch jobs (a burst of 50 batch jobs must not delay it); FIFO per tier.
+        self._tok_q: queue.PriorityQueue[tuple[int, int, _Pending | None]] = (
+            queue.PriorityQueue()
+        )
+        self._tok_seq = itertools.count()
         self._tok_thread = threading.Thread(
             target=self._tokenize_loop, name="tokenizer", daemon=True
         )
@@ -92,7 +98,7 @@ class JobService:
         )
 
     def stop(self) -> None:
-        self._tok_q.put(None)
+        self._tok_q.put((len(TIER_RANK), next(self._tok_seq), None))
         self.pool.stop()
 
     # ------------------------------------------------------------------ API operations
@@ -127,7 +133,8 @@ class JobService:
             client_job_id=request.job_id,
             now=now,
         )
-        self._tok_q.put(_Pending(record, request))
+        rank = TIER_RANK.get(record.tier, 1)
+        self._tok_q.put((rank, next(self._tok_seq), _Pending(record, request)))
         return record, token
 
     def adapter_path(self, record: JobRecord) -> Path:
@@ -138,7 +145,7 @@ class JobService:
     # ------------------------------------------------------------------ tokenizer stage
     def _tokenize_loop(self) -> None:
         while True:
-            item = self._tok_q.get()
+            _, _, item = self._tok_q.get()
             if item is None:
                 return
             try:
