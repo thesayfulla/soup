@@ -97,6 +97,8 @@ official harness is the source of truth.
 
 | Symptom | Likely cause / fix |
 |---|---|
+| harness: `solution not ready within 5 minutes` | read `stand-out/solution.log` (the harness cell prints its tail). Run the notebook's startup-check cell first: it starts `run.sh` like the harness, prints the log, and leaves the venv and model cached, so the harness start is quick |
+| `no python whose torch can use CUDA` / `no CUDA device visible` | accelerator is not GPU T4 ×2, or the image torch cannot see the driver. The service no longer falls back to CPU (CPU only with `SOUP_DEVICES=cpu`) |
 | `dependency check` fails | the image changed; regenerate `requirements/runtime.lock` with `scripts/make_lock.sh` |
 | `oom_events` > 0 | lower `SOUP_MICRO_BATCH_TOKENS` / `SOUP_ADAPTER_MEMORY_GB` (env vars are read by `app.main`) |
 | quality preview: positive mean Δ | compare `--init-loss-scale 1024` vs the default 65536 and `--lora-dtype float16` vs `float32` |

@@ -26,10 +26,16 @@ log = logging.getLogger(__name__)
 
 
 def resolve_devices(spec: str) -> list[str]:
+    """``auto`` = every CUDA device. Never silently falls back to CPU: training a
+    harness load on CPU misses every deadline, so a missing GPU is a startup error.
+    CPU runs (tests, local debugging) must ask for it: ``SOUP_DEVICES=cpu``."""
     if spec == "auto":
         if torch.cuda.is_available() and torch.cuda.device_count() > 0:
             return [f"cuda:{i}" for i in range(torch.cuda.device_count())]
-        return ["cpu"]
+        raise RuntimeError(
+            f"no CUDA device visible to torch {torch.__version__} "
+            f"(cuda build {torch.version.cuda}); set SOUP_DEVICES=cpu to run on CPU"
+        )
     return [d.strip() for d in spec.split(",") if d.strip()]
 
 
