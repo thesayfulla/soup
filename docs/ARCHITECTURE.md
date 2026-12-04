@@ -62,19 +62,15 @@ Nothing is swallowed silently: every path logs and is visible in `/v1/stats`.
 
 ## Known limitations / next steps
 
-* **Not yet measured on T4.** Tuning of `round_tokens`, `micro_batch_tokens`,
-  `adapter_memory_gb` and the dispatch load factor must be done with
-  `bench/engine_bench.py` and `bench/load_test.py` on Kaggle.
-* **Per-segment kernel launches.** The LoRA branch loops over the jobs in a
-  micro-batch (≈6 launches forward, ≈8 backward per job per module). With many tiny
-  jobs per round (Tiny scenario) CPU launch overhead may dominate; the fix is a
-  concatenated-adapter formulation (`X·[A_1;…;A_K]ᵀ` masked per row block, then
-  `·[B_1;…;B_K]`), mathematically identical and with a constant number of launches.
+* **Per-segment kernel launches.** The LoRA branch still loops over the jobs in a
+  micro-batch (2 GEMMs forward, 4 backward per job per module). With many tiny jobs
+  per round, CPU launch overhead remains; the next step is a concatenated-adapter
+  formulation (`X·[A_1;…;A_K]ᵀ` masked per row block, then `·[B_1;…;B_K]`) with a
+  constant number of launches.
+* **Mixed is the weakest scenario (ratio 1.21).** Its makespan is set by long jobs
+  arriving late (a 60 s-baseline job at t = 303 s); only faster single-job steps
+  shorten that tail.
 * **No migration** of a paused job between GPUs; balance relies on late binding.
-* **Harness kit** (organisers' Kaggle dataset, kept out of git) was checked
-  statically against the service: start/stop contract (`setsid bash run.sh`, ready on
-  `GET /v1/stats`, process-group SIGTERM), API checks (fields, 409/404/400), tar with
-  exactly two regular files, Soup formatting with the job's `max_len`, optimizer per
-  `soup train` defaults (AdamW wd 0.01, clip 1.0, constant lr, fp16 AMP). The quality
-  gate is previewed on Kaggle with `bench/harness_quality.py`, which runs the kit's own
-  job generator and evaluation.
+* **Harness kit** (organisers' Kaggle dataset, kept out of git): the service was
+  checked against it statically and with full `run_stand.sh` runs on Kaggle; results
+  are in the README.
