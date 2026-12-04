@@ -2,9 +2,13 @@
 process) and the per-device round planner (worker process).
 
 * Fast jobs always precede batch jobs.
-* Within a tier: earliest deadline first; ties (e.g. a burst of batch jobs all
-  arriving together) go to the job with the least remaining work, which
-  maximises the number of jobs finished inside a shared window.
+* Within a tier: earliest deadline first, with deadlines compared in
+  ``DEADLINE_BUCKET_S`` buckets; ties go to the job with the least remaining
+  work. Bucketing matters: the harness's burst posts 50 batch jobs "at once",
+  but each one's deadline is set when *we* receive it, a few milliseconds
+  apart. Compared exactly, EDF degenerates to FIFO; with buckets the burst is
+  shortest-first, which maximises the number of jobs finished inside a common
+  window (SPT is optimal for a common deadline).
 * A batch job whose window has already passed no longer counts towards the
   score, so it drops behind every batch job that can still make its window
   (otherwise EDF hands the GPU to the most hopeless job first and the misses
@@ -13,7 +17,12 @@ process) and the per-device round planner (worker process).
 
 from __future__ import annotations
 
+import math
+
 TIER_RANK = {"fast": 0, "batch": 1}
+# Deadlines within the same bucket count as equal (then shortest remaining first).
+# Small next to the 360 s batch window, large next to the spread of a burst's POSTs.
+DEADLINE_BUCKET_S = 60.0
 
 
 def estimated_baseline_s(total_tokens: int, baseline_tokens_per_s: float) -> float:
@@ -50,12 +59,12 @@ def priority_key(
     remaining_tokens: float,
     arrival: float,
     now: float | None = None,
-) -> tuple[int, int, float, float, float]:
+) -> tuple[int, int, int, float, float]:
     """Smaller sorts first. ``now=None`` ignores lateness (static ordering)."""
     return (
         TIER_RANK.get(tier, 1),
         int(is_late(tier, deadline, now)),
-        round(deadline, 3),
+        math.floor(deadline / DEADLINE_BUCKET_S),
         remaining_tokens,
         arrival,
     )

@@ -48,9 +48,12 @@ class Settings:
     # --- training engine -------------------------------------------------------
     # Real (unpadded) tokens one scheduling round may train, across all its jobs.
     round_tokens: int = 8192
-    # Smaller round while a fast job is at the head of the queue: its next step
-    # starts sooner (fast-tier latency) at a small throughput cost.
-    fast_round_tokens: int = 4096
+    # While a fast job is at the head of the queue, batch rows only ride along in
+    # its round up to min(this, the fast jobs' own tokens in the round): a fast
+    # job advances one optimizer step per round, so a short round is what keeps
+    # it inside max(60 s, 3x baseline). (Was a fixed 4096-token round: hetero
+    # fast jobs ran at a median 3.3x the baseline time and missed 3x.)
+    fast_fill_tokens: int = 1024
     # Padded tokens per forward/backward micro-batch (rows x padded length).
     micro_batch_tokens: int = 4096
     # Tokens per chunk of the fused lm_head + cross-entropy (bounds logits memory).

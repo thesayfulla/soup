@@ -91,7 +91,7 @@ def test_batch_edf_and_shortest_first_on_ties():
     # target 300 tok/step: one job (400 tok/step) saturates the device
     sched, rec = _scheduler(n_dev=1, round_tokens=300)
     sched.submit(_spec("big", n=64))  # device empty: always accepted
-    sched.submit(_spec("late", arrival=50.0))
+    sched.submit(_spec("late", arrival=100.0))  # deadline in a later 60 s bucket
     sched.submit(_spec("long", n=32))
     sched.submit(_spec("short", n=4))
     sched.on_finished("big")
@@ -163,3 +163,23 @@ def test_on_time_batch_job_dispatched_before_late_one():
     clock["t"] = 400.0
     sched.on_finished("running")
     assert rec.sent[1][1] == "ontime"
+
+
+def test_burst_posted_ms_apart_is_shortest_first():
+    # The harness posts a burst "at once"; our receive times differ by milliseconds.
+    keys = {
+        "long_first": priority_key("batch", 360.000, 9_000, 0.000),
+        "mid": priority_key("batch", 360.004, 5_000, 0.004),
+        "short_last": priority_key("batch", 360.009, 1_000, 0.009),
+    }
+    assert sorted(keys, key=keys.get) == ["short_last", "mid", "long_first"]
+
+
+def test_burst_dispatch_order_is_shortest_first():
+    sched, rec = _scheduler(n_dev=1, round_tokens=300)
+    sched.submit(_spec("first", n=4))  # device empty: always accepted
+    for i, n in enumerate((40, 8, 24)):
+        sched.submit(_spec(f"b{n}", n=n, arrival=0.001 * (i + 1)))
+    for _ in range(3):
+        sched.on_finished(rec.sent[-1][1])
+    assert [j for _, j in rec.sent] == ["first", "b8", "b24", "b40"]

@@ -9,8 +9,10 @@ Round loop:
 1. Order unfinished jobs by ``policy.priority_key`` (fast first, then EDF;
    batch jobs already past their window only get the round's leftover budget).
 2. Fill a round of at most ``round_tokens`` real tokens with rows of each job's
-   current optimizer step, in priority order. Jobs that do not fit are paused at
-   their step boundary with gradients/optimizer state intact (= preemption).
+   current optimizer step, in priority order. A round led by fast jobs takes
+   batch rows only up to ``min(fast_fill_tokens, fast tokens)``, so it stays
+   short. Jobs that do not fit are paused at their step boundary with
+   gradients/optimizer state intact (= preemption).
 3. Make the round's adapters resident (offloading paused adapters to CPU RAM if
    the adapter memory budget would be exceeded), run the shared round,
    finalise completed steps, emit events, export finished adapters.
@@ -210,11 +212,18 @@ class GPUWorker:
         self._now = time.time()
         ordered = sorted(self.jobs.values(), key=self._job_key)
         fast_first = bool(ordered) and ordered[0].spec.tier == "fast"
-        budget = self.settings.fast_round_tokens if fast_first else self.settings.round_tokens
+        budget = self.settings.round_tokens
+        fast_tokens = 0
+        filling = False
         rows: list[RowWork] = []
         participants: list[JobRuntime] = []
         mem = 0
         for job in ordered:
+            if fast_first and not filling and job.spec.tier != "fast":
+                # Fast round: batch rows only as a small fill, the fast step stays short.
+                filling = True
+                fill = min(self.settings.fast_fill_tokens, fast_tokens)
+                budget = min(budget, max(fill, MIN_MICRO_BATCH_TOKENS))
             if budget <= 0:
                 break
             need = self._job_bytes(job)
@@ -227,8 +236,11 @@ class GPUWorker:
             picked = trainer.plan_rows(job, budget, first=not rows)
             if not picked:
                 continue
+            used = sum(r.example.length for r in picked)
             rows.extend(picked)
-            budget -= sum(r.example.length for r in picked)
+            budget -= used
+            if job.spec.tier == "fast":
+                fast_tokens += used
             participants.append(job)
             mem += need
         if not participants:

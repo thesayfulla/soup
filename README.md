@@ -75,5 +75,5 @@ python -m bench.load_test                     # harness-like scenarios against a
 
 All settings are in `app/core/config.py` and can be overridden with `SOUP_<NAME>`
 environment variables (e.g. `SOUP_ROUND_TOKENS=12288`). The ones worth tuning on T4:
-`round_tokens`, `fast_round_tokens`, `micro_batch_tokens`, `adapter_memory_gb`,
+`round_tokens`, `fast_fill_tokens`, `micro_batch_tokens`, `adapter_memory_gb`,
 `dispatch_load_factor`, `lora_compute_dtype`.
