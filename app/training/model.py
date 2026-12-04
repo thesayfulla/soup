@@ -15,6 +15,7 @@ from torch import nn
 from transformers import AutoModelForCausalLM, PreTrainedModel
 
 from app.core.config import LORA_TARGET_MODULES
+from app.training import attention
 from app.training.lora import ModuleGeom
 from app.training.multi_lora import ContextHolder, MultiLoRALinear
 
@@ -35,6 +36,7 @@ def resolve_dtype(name: str, device: torch.device) -> torch.dtype:
 def load_base_model(
     source: str, device: torch.device, dtype: torch.dtype, *, local_files_only: bool = False
 ) -> PreTrainedModel:
+    attention.install()  # no enable_gqa -> no O(L^2) math-kernel attention on T4
     with _LOAD_LOCK:
         model = AutoModelForCausalLM.from_pretrained(
             source,
@@ -46,6 +48,7 @@ def load_base_model(
 
 
 def prepare_base_model(model: PreTrainedModel, device: torch.device) -> PreTrainedModel:
+    attention.install()  # also for models loaded elsewhere (bench/harness_quality)
     model.to(device)
     model.eval()  # no dropout anywhere (Qwen3 attention_dropout is 0 anyway)
     model.requires_grad_(False)  # frozen base

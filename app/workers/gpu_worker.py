@@ -31,6 +31,7 @@ from app.core.config import Settings
 from app.core.logging import configure_logging
 from app.scheduler.policy import priority_key
 from app.storage.artifacts import ArtifactStore
+from app.training.attention import efficient_kernel_ok
 from app.training.dataset import TrainJobSpec
 from app.training.export import adapter_config_bytes, adapter_weights_bytes
 from app.training.formatting import TokenizedExample
@@ -91,6 +92,8 @@ class GPUWorker:
             model, holder, geoms, self.device, self.settings, self.pad_token_id
         )
         load_s = time.time() - t0
+        sdpa_ok = efficient_kernel_ok(self.device)  # before warm-up: logged even if it OOMs
+        log.info("worker %d: memory-efficient SDPA kernel usable: %s", self.worker_id, sdpa_ok)
         if self.settings.warmup:
             self._warmup()
         info = {
@@ -101,6 +104,7 @@ class GPUWorker:
         }
         if self.device.type == "cuda":
             info["gpu"] = torch.cuda.get_device_name(self.device)
+            info["sdpa_mem_efficient"] = sdpa_ok
             info["mem_allocated_mb"] = round(torch.cuda.memory_allocated(self.device) / 2**20)
         log.info("worker %d ready on %s: %s", self.worker_id, self.device, info)
         self.evt_q.put(P.WorkerReady(self.worker_id, str(self.device), info))
